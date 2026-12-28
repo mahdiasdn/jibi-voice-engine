@@ -176,6 +176,9 @@ test('worker: CSP, security headers, cache rules, 404 and 405', async () => {
   assert.match(CSP, /default-src 'none'/);
   assert.match(CSP, /frame-ancestors 'self' https:\/\/app9237494860\.tgcloud\.ai/);
   assert.match(CSP, /connect-src https:\/\/raw\.githubusercontent\.com https:\/\/huggingface\.co/);
+  // HF resolve redirects model files to *.aws.cdn.hf.co (verified live
+  // 2026-12-29); without it CSP blocks the download after the wasm.
+  assert.match(CSP, /https:\/\/\*\.aws\.cdn\.hf\.co/);
   assert.match(CSP, /worker-src blob:/);
   assert.match(CSP, /'wasm-unsafe-eval'/);
   assert.doesNotMatch(CSP, /unsafe-inline|'unsafe-eval'/);
@@ -231,6 +234,23 @@ test('app: parent-origin checks, no innerHTML, no token handling', () => {
   assert.match(src, /event\.source !== window\.parent/);
   assert.match(src, /postMessage\(message, P\.PARENT_ORIGIN\)/);
   assert.doesNotMatch(src, /\.innerHTML\s*=|localStorage\.|Telegram\.WebApp/);
+});
+
+test('engine: stage diagnostics and best-effort IndexedDB cache', () => {
+  const src = readFileSync(join(root, 'public', 'engine.js'), 'utf8');
+  assert.match(src, /model_network_' \+ asset\.key/);
+  assert.match(src, /model_http_' \+ asset\.key/);
+  assert.match(src, /model_integrity_' \+ asset\.key \+ '_hash'/);
+  assert.match(src, /model_unpack_' \+ key/);
+  assert.match(src, /model_wasm_load/);
+  // Storage denial resolves to no-cache, never a hard failure.
+  assert.match(src, /req\.onerror = function \(\) \{ resolve\(null\); \}/);
+  assert.match(src, /if \(!db\) return null;/);
+  const app = readFileSync(join(root, 'public', 'app.js'), 'utf8');
+  assert.match(app, /modelErrorCategory/);
+  assert.match(app, /\(کد: '/);
+  assert.equal(P.makeError('n', 'j', 'model_network').code, 'model_network');
+  assert.equal(P.makeError('n', 'j', 'model_wasm_load').code, 'model_wasm_load');
 });
 
 test('deploy script: connector pattern, only api.cloudflare.com, no secret', () => {

@@ -72,7 +72,7 @@ python3 scripts/deploy.py  # آپلود ورکر jibi-voice-engine و فعال�
 
 - اجرای محلی: هر سرور استاتیک روی `public/` کافی است (مثلاً `npx serve public`)؛ حالت embed با `embed.html` باز می‌شود ولی پیام فقط از مبدأ والد واقعی پذیرفته می‌شود.
 - دیپلوی با الگوی کانکتور کلادفلر Muse انجام می‌شود: اعتبارنامه از Secure Vault با `dynamic_credentials` و provider `custom.cloudflare` می‌آید، فقط به `api.cloudflare.com` وصل می‌شود و هیچ سکرتی در فایل‌ها نیست. بیرون از آن محیط، `dist/worker.js` را با ابزار خودتان (مثلاً Wrangler) به‌عنوان یک ورکر تک‌فایلی آپلود کنید.
-- هدرهای ورکر: CSP سخت‌گیرانه (`connect-src` فقط GitHub raw و Hugging Face و CDNهای LFS/Xet آن که لینک resolve به آن‌ها ریدایرکت می‌شود؛ `frame-ancestors` فقط `'self'` و مبدأ جیبی؛ `worker-src blob:` و `'wasm-unsafe-eval'` برای موتور)، `Referrer-Policy: no-referrer`، `X-Content-Type-Options: nosniff`، کش کوتاه HTML و کش بلند immutable برای دارایی نسخه‌دار (`?v=` با هش محتوا). مسیر ناشناخته 404 است.
+- هدرهای ورکر: CSP سخت‌گیرانه (`connect-src` فقط GitHub raw و Hugging Face و CDNهای LFS/Xet آن که لینک resolve به آن‌ها ریدایرکت می‌شود، از جمله `*.aws.cdn.hf.co`؛ `frame-ancestors` فقط `'self'` و مبدأ جیبی؛ `worker-src blob:` و `'wasm-unsafe-eval'` برای موتور)، `Referrer-Policy: no-referrer`، `X-Content-Type-Options: nosniff`، کش کوتاه HTML و کش بلند immutable برای دارایی نسخه‌دار (`?v=` با هش محتوا). مسیر ناشناخته 404 است.
 
 ## ساختار
 
@@ -139,10 +139,17 @@ python3 scripts/deploy.py --dry-run
 python3 scripts/deploy.py  # upload Worker jibi-voice-engine, enable workers.dev subdomain
 ```
 
-Locally, any static server over `public/` works. Deployment uses the Muse Cloudflare connector pattern: credentials come from the Secure Vault via `dynamic_credentials` (provider `custom.cloudflare`), only `api.cloudflare.com` is contacted, and no secret lives in any file. Outside that environment, upload `dist/worker.js` as a single-file Worker with your own tooling (e.g. Wrangler). Worker headers: strict CSP (`connect-src` only GitHub raw, Hugging Face, and its LFS/Xet CDN hosts that the resolve URL redirects to; `frame-ancestors` only `'self'` and the Jibi origin; `worker-src blob:` and `'wasm-unsafe-eval'` for the engine), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, short HTML cache and long immutable cache for versioned assets (`?v=` content hash). Unknown paths return 404.
+Locally, any static server over `public/` works. Deployment uses the Muse Cloudflare connector pattern: credentials come from the Secure Vault via `dynamic_credentials` (provider `custom.cloudflare`), only `api.cloudflare.com` is contacted, and no secret lives in any file. Outside that environment, upload `dist/worker.js` as a single-file Worker with your own tooling (e.g. Wrangler). Worker headers: strict CSP (`connect-src` only GitHub raw, Hugging Face, and its LFS/Xet CDN hosts that the resolve URL redirects to, including `*.aws.cdn.hf.co`; `frame-ancestors` only `'self'` and the Jibi origin; `worker-src blob:` and `'wasm-unsafe-eval'` for the engine), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, short HTML cache and long immutable cache for versioned assets (`?v=` content hash). Unknown paths return 404.
 
 ## Attribution
 
 - **TinyASR** (engine, Persian model, tinypar): `dkaraush/tinyasr` and `TelegramMessenger/TinyASR` — GPL-3.0-or-later. The worker protocol in `public/engine.js` is adapted from the upstream web demo, reduced to single-threaded file transcription (no microphone, no language ID, no service worker).
 - **Silero VAD**: Silero Team — MIT; shipped inside the TinyASR model bundle and downloaded as that pinned file.
 - Full details in `NOTICE`.
+
+
+## خطای دانلود مدل و کش
+
+اگر دانلود مدل شکست بخورد، صفحه کد مرحله را نشان می‌دهد: `model_network_<asset>` برای شبکه/CSP/CORS، `model_http_<asset>_<status>` برای پاسخ خطای سرور، `model_integrity_<asset>_size|hash` برای فایل ناسالم، `model_unpack_<asset>` برای بازکردن gzip و `model_wasm_load` برای بارگذاری موتور. کد فقط مرحله و نام دارایی را دارد و URL امضاشده یا داده کاربر داخلش نیست. کش IndexedDB بهترین‌تلاش است: اگر ذخیره‌سازی iframe در وب‌ویو رد شود یا سهمیه پر باشد، مدل تأییدشده در همان نشست از حافظه کار می‌کند و فقط ماندگاری کش از دست می‌رود.
+
+Model-download failures show a safe stage code (`model_network_<asset>`, `model_http_<asset>_<status>`, `model_integrity_<asset>_size|hash`, `model_unpack_<asset>`, `model_wasm_load`) with no signed URL or user data. The IndexedDB cache is best-effort: if third-party iframe storage is denied or over quota, the verified model still works from memory for the session and only persistence is lost.

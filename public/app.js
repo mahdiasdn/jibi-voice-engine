@@ -60,14 +60,41 @@
     decode_failed: 'این فایل صوتی خوانده نشد؛ قالبش پشتیبانی نمی‌شود یا خراب است.',
     transcribe_failed: 'تبدیل به متن انجام نشد؛ یک بار دیگر تلاش کنید.',
     model_failed: 'دانلود یا بارگذاری مدل انجام نشد؛ اتصال را بررسی و دوباره تلاش کنید.',
+    model_network: 'دانلود مدل در شبکه قطع شد؛ اتصال یا وی‌پی‌ان را بررسی و دوباره تلاش کنید.',
+    model_http: 'سرور دانلود مدل پاسخ خطا داد؛ کمی بعد دوباره تلاش کنید.',
+    model_integrity: 'فایل دانلودشده مدل سالم نبود و استفاده نشد؛ دوباره تلاش کنید.',
+    model_unpack: 'بازکردن فایل مدل روی گوشی انجام نشد؛ دوباره تلاش کنید.',
+    model_wasm_load: 'موتور تبدیل روی این گوشی بارگذاری نشد؛ دوباره تلاش کنید.',
     busy: 'یک تبدیل دیگر در حال انجام است.'
   };
+
+  // Engine errors carry a safe stage code (model_network_vad,
+  // model_integrity_model_hash, model_wasm_load...). The page shows
+  // the exact code for diagnosis; the parent only gets the category.
+  function modelErrorCode(err) {
+    var msg = err && err.message ? String(err.message) : '';
+    return /^model_[a-z0-9_]+$/.test(msg) ? msg : 'model_failed';
+  }
+  function modelErrorCategory(code) {
+    if (code.indexOf('model_network') === 0) return 'model_network';
+    if (code.indexOf('model_http') === 0) return 'model_http';
+    if (code.indexOf('model_integrity') === 0) return 'model_integrity';
+    if (code.indexOf('model_unpack') === 0) return 'model_unpack';
+    if (code.indexOf('model_wasm') === 0) return 'model_wasm_load';
+    return 'model_failed';
+  }
 
   /* ---------------- UI helpers (textContent only) ---------------- */
   function setStatus(text) { els['status'].textContent = text || ''; }
   function setError(codeOrText) {
     if (!codeOrText) { els['error'].hidden = true; els['error'].textContent = ''; return; }
-    els['error'].textContent = ERROR_FA[codeOrText] || codeOrText;
+    if (/^model_[a-z0-9_]+$/.test(codeOrText)) {
+      els['error'].textContent =
+        (ERROR_FA[modelErrorCategory(codeOrText)] || ERROR_FA.model_failed) +
+        ' (کد: ' + codeOrText + ')';
+    } else {
+      els['error'].textContent = ERROR_FA[codeOrText] || codeOrText;
+    }
     els['error'].hidden = false;
   }
   function setBar(wrap, bar, ratio) {
@@ -229,14 +256,15 @@
         var waiters = modelWaiters;
         modelWaiters = [];
         waiters.forEach(function (w) { w.resolve(); });
-      }, function () {
+      }, function (err) {
         downloading = false;
         setBar(els['download-progress'], els['download-bar'], null);
+        var code = modelErrorCode(err);
         var waiters = modelWaiters;
         modelWaiters = [];
-        waiters.forEach(function (w) { w.reject(new Error('model_failed')); });
+        waiters.forEach(function (w) { w.reject(new Error(code)); });
         refreshModelState();
-        setError('model_failed');
+        setError(code);
       });
     }
     // ensureModel is idempotent while a download/load is in flight.
@@ -245,8 +273,8 @@
     }).then(function () {
       modelState = 'ready';
       renderModel();
-    }, function () {
-      throw new Error('model_failed');
+    }, function (err) {
+      throw new Error(modelErrorCode(err));
     });
   }
 
@@ -255,9 +283,9 @@
     setStatus('در حال دانلود مدل…');
     startDownload(null).then(function () {
       setStatus(modelWaiters.length ? '' : 'مدل آماده است؛ فایل را انتخاب کنید.');
-    }, function () {
+    }, function (err) {
       setStatus('');
-      setError('model_failed');
+      setError(modelErrorCode(err));
     });
   });
   els['delete-btn'].addEventListener('click', function () {
@@ -343,10 +371,13 @@
       sendProgress(job, 1, 'done');
       postToParent(P.makeResult(parentNonce, job.jobId, job.title, result));
     }, function (err) {
-      var code = err && ERROR_FA[err.message] ? err.message : 'transcribe_failed';
+      var raw = err && err.message ? String(err.message) : '';
+      var isModel = /^model_[a-z0-9_]+$/.test(raw);
+      var code = isModel ? modelErrorCategory(raw)
+        : (ERROR_FA[raw] ? raw : 'transcribe_failed');
       setBar(els['job-progress'], els['job-bar'], null);
       setStatus('');
-      setError(code);
+      setError(isModel ? raw : code);
       postToParent(P.makeError(parentNonce, job.jobId, code));
     }).then(function () {
       activeJobs = Math.max(0, activeJobs - 1);

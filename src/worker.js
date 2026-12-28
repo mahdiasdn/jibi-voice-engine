@@ -16,7 +16,8 @@ const PARENT_ORIGIN = 'https://app9237494860.tgcloud.ai';
 
 // connect-src: the four pinned engine/model files only — GitHub raw
 // for the wasm, Hugging Face (and its LFS/Xet CDN hosts, which the
-// resolve URL redirects to) for the model files. Every download is
+// resolve URL redirects to, currently *.aws.cdn.hf.co) for the
+// model files. Every download is
 // size- and SHA-256-checked in engine.js before use, so the CDN host
 // cannot substitute content. blob: is the recognition worker.
 // 'wasm-unsafe-eval' lets the worker compile the TinyASR wasm.
@@ -27,7 +28,7 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "media-src blob:",
-  "connect-src https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://cas-bridge.xethub.hf.co",
+  "connect-src https://raw.githubusercontent.com https://huggingface.co https://*.huggingface.co https://cas-bridge.xethub.hf.co https://*.aws.cdn.hf.co",
   `frame-ancestors 'self' ${PARENT_ORIGIN}`,
   "base-uri 'none'",
   "form-action 'none'",

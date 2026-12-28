@@ -28,7 +28,9 @@
 
   var ERROR_CODES = [
     'invalid_message', 'too_large', 'too_long', 'empty_audio',
-    'decode_failed', 'transcribe_failed', 'model_failed', 'busy'
+    'decode_failed', 'transcribe_failed', 'model_failed', 'busy',
+    'model_network', 'model_http', 'model_integrity', 'model_unpack',
+    'model_wasm_load'
   ];
 
   function isPlainObject(v) {

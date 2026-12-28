@@ -40,15 +40,23 @@
   var DB_VERSION = 1;
   var STORE = 'assets';
 
-  /* ---------------- IndexedDB cache ---------------- */
+  function stageError(code) { return new Error(code); }
+
+  /* ---------------- IndexedDB cache (best effort) ---------------- */
+  // Third-party iframe storage can be denied or quota-limited in some
+  // webviews. Cache failure must not kill transcription: the verified
+  // bytes stay in memory for this session and only persistence is lost.
   function openDb() {
-    return new Promise(function (resolve, reject) {
-      var req = indexedDB.open(DB_NAME, DB_VERSION);
+    return new Promise(function (resolve) {
+      var req;
+      try { req = indexedDB.open(DB_NAME, DB_VERSION); }
+      catch (e) { resolve(null); return; }
       req.onupgradeneeded = function () {
         req.result.createObjectStore(STORE);
       };
       req.onsuccess = function () { resolve(req.result); };
-      req.onerror = function () { reject(req.error); };
+      req.onerror = function () { resolve(null); };
+      req.onblocked = function () { resolve(null); };
     });
   }
   function idbGet(db, key) {
@@ -85,6 +93,9 @@
 
   /* ---------------- hashing / gzip ---------------- */
   function sha256Hex(buf) {
+    if (!window.crypto || !crypto.subtle || !crypto.subtle.digest) {
+      return Promise.reject(stageError('model_integrity_crypto'));
+    }
     return crypto.subtle.digest('SHA-256', buf).then(function (digest) {
       return Array.from(new Uint8Array(digest)).map(function (b) {
         return b.toString(16).padStart(2, '0');
@@ -106,7 +117,7 @@
   function download(asset, onBytes) {
     return fetch(asset.url, { credentials: 'omit', referrerPolicy: 'no-referrer' })
       .then(function (res) {
-        if (!res.ok) throw new Error('download_failed_' + res.status);
+        if (!res.ok) throw stageError('model_http_' + asset.key + '_' + res.status);
         if (!res.body || !res.body.getReader) {
           return res.arrayBuffer().then(function (buf) {
             onBytes(buf.byteLength);
@@ -126,13 +137,24 @@
           });
         }
         return step();
+      }, function () {
+        // CSP/CORS/offline/DNS all surface here; the asset key tells
+        // which pinned source failed without exposing the signed URL.
+        throw stageError('model_network_' + asset.key);
       })
       .then(function (buf) {
-        if (buf.byteLength !== asset.size) throw new Error('size_mismatch');
+        if (buf.byteLength !== asset.size) {
+          throw stageError('model_integrity_' + asset.key + '_size');
+        }
         return sha256Hex(buf).then(function (hex) {
-          if (hex !== asset.sha256) throw new Error('hash_mismatch');
+          if (hex !== asset.sha256) {
+            throw stageError('model_integrity_' + asset.key + '_hash');
+          }
           return buf;
         });
+      }, function (err) {
+        if (err && /^model_/.test(err.message || '')) throw err;
+        throw stageError('model_network_' + asset.key);
       });
   }
 
@@ -235,15 +257,21 @@
   // Cached copies are only trusted after size + SHA-256 check; a
   // corrupt cache entry is evicted and re-downloaded once.
   function verifiedCache(db) {
+    if (!db) {
+      var empty = {};
+      ASSETS.forEach(function (a) { empty[a.key] = null; });
+      return Promise.resolve(empty);
+    }
     return Promise.all(ASSETS.map(function (asset) {
-      return idbGet(db, asset.key).then(function (buf) {
-        if (!buf || buf.byteLength !== asset.size) return null;
-        return sha256Hex(buf).then(function (hex) {
-          if (hex === asset.sha256) return buf;
-          return idbDelete(db, asset.key).catch(function () {})
-            .then(function () { return null; });
+      return idbGet(db, asset.key).catch(function () { return null; })
+        .then(function (buf) {
+          if (!buf || buf.byteLength !== asset.size) return null;
+          return sha256Hex(buf).then(function (hex) {
+            if (hex === asset.sha256) return buf;
+            return idbDelete(db, asset.key).catch(function () {})
+              .then(function () { return null; });
+          });
         });
-      });
     })).then(function (bufs) {
       var out = {};
       ASSETS.forEach(function (a, i) { out[a.key] = bufs[i]; });
@@ -252,11 +280,14 @@
   }
 
   function modelState() {
+    if (workerReady) return Promise.resolve('ready');
     return openDb().then(function (db) {
+      if (!db) return [false];
       return Promise.all(ASSETS.map(function (a) {
-        return idbGet(db, a.key).then(function (buf) {
-          return !!buf && buf.byteLength === a.size;
-        });
+        return idbGet(db, a.key).catch(function () { return null; })
+          .then(function (buf) {
+            return !!buf && buf.byteLength === a.size;
+          });
       }));
     }).then(function (present) {
       return present.every(Boolean) ? 'ready' : 'none';
@@ -285,6 +316,7 @@
               cached[asset.key] = buf;
               doneBytes += asset.size;
               onProgress(doneBytes / TOTAL_BYTES);
+              if (!db) return null;
               return idbPut(db, asset.key, buf).catch(function () {
                 // Cache write can fail under storage pressure; the
                 // model still works for this session from memory.
@@ -295,17 +327,22 @@
         return chain.then(function () { return cached; });
       });
     }).then(function (cached) {
+      function unpack(key) {
+        return gunzip(cached[key]).catch(function () {
+          throw stageError('model_unpack_' + key);
+        });
+      }
       return Promise.all([
         Promise.resolve(cached.wasm),
-        gunzip(cached.vad),
+        unpack('vad'),
         gunzip(cached.para).catch(function () { return null; }),
-        gunzip(cached.model)
+        unpack('model')
       ]);
     }).then(function (parts) {
       onProgress(1);
       return startWorker({
         wasm: parts[0], vad: parts[1], para: parts[2], model: parts[3]
-      });
+      }).catch(function () { throw stageError('model_wasm_load'); });
     }).then(function () {
       ensurePromise = null;
     }, function (err) {
@@ -323,7 +360,9 @@
       var p = pending; pending = null;
       p.reject(new Error('model_deleted'));
     }
-    return openDb().then(idbClear);
+    return openDb().then(function (db) {
+      return db ? idbClear(db).catch(function () {}) : null;
+    });
   }
 
   // pcm: Float32Array mono 16 kHz. Resolves { segments, text }.
