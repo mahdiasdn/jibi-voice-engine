@@ -21,6 +21,7 @@ const FILES = {
   '/app.js': 'text/javascript; charset=utf-8',
   '/engine.js': 'text/javascript; charset=utf-8',
   '/protocol.js': 'text/javascript; charset=utf-8',
+  '/clean.js': 'text/javascript; charset=utf-8',
   '/style.css': 'text/css; charset=utf-8'
 };
 
@@ -49,7 +50,10 @@ if (!src.includes(placeholder)) {
 }
 const banner = `/* jibi-voice-engine dist/worker.js — built by scripts/build.mjs, ` +
   `asset version ${version}. GPL-3.0-or-later; source: public/ + src/worker.js. */\n`;
-const out = banner + src.replace(placeholder, JSON.stringify(assets));
+// Function replacer: asset bodies contain '$1'-style regex
+// replacement strings (clean.js) that String.replace would
+// otherwise interpret and corrupt the bundle.
+const out = banner + src.replace(placeholder, () => JSON.stringify(assets));
 
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, out);

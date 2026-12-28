@@ -52,6 +52,7 @@ const ROUTES = {
   '/app.js': '/app.js',
   '/engine.js': '/engine.js',
   '/protocol.js': '/protocol.js',
+  '/clean.js': '/clean.js',
   '/style.css': '/style.css'
 };
 

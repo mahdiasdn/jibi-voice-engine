@@ -30,18 +30,35 @@
 والد  → { type:'jibi-voice:init', nonce, caps:{ fileMaxDurationSec, fileMaxBytes } }
 ماژول → { type:'jibi-voice:ready', nonce, modelState }        // 'none' | 'ready' | 'downloading'
 والد  → { type:'jibi-voice:transcribe-bytes', nonce, jobId, title,
-          bytes:ArrayBuffer /* transfer */, maxDurationSec }
+          source? /* 'file' | 'voice' */, bytes:ArrayBuffer /* transfer */, maxDurationSec }
 ماژول → { type:'jibi-voice:progress', nonce, jobId, ratio, stage }
           // stage: 'waiting-model' | 'downloading-model' | 'decoding' | 'transcribing' | 'done'
-ماژول → { type:'jibi-voice:result', nonce, jobId, title, segments:[{start,end,text}], text }
+ماژول → { type:'jibi-voice:result', nonce, jobId, title, source?,
+          rawText, cleanText, text /* = cleanText */,
+          segments:[{ start, end, text /* خام */, cleanText /* تمیزِ ویرایش‌شده */ }] }
+ماژول → { type:'jibi-voice:result-update', nonce, ...همان payload نتیجه }
+          // بعد از هر ویرایش سگمنت یا تغییر نمای تمیز/خام داخل ماژول
 ماژول → { type:'jibi-voice:error', nonce, jobId, code }
           // code: 'invalid_message' | 'too_large' | 'too_long' | 'empty_audio'
           //       | 'decode_failed' | 'transcribe_failed' | 'model_failed' | 'busy'
 ```
 
-- انتخاب فایل داخل خود ماژول هم هست؛ نتیجه‌اش با `jobId` دارای پیشوند `file-` به والد برمی‌گردد و خلاصه کوتاهی در iframe می‌ماند. در حالت standalone متن کامل با زمان‌بندی بخش‌ها در خود صفحه دیده می‌شود.
+- انتخاب فایل داخل خود ماژول هم هست؛ نتیجه‌اش با `jobId` دارای پیشوند `file-` و `source:'file'` به والد برمی‌گردد. `source` فقط وقتی معلوم است در payload می‌آید (والد می‌تواند در `transcribe-bytes` بفرستد؛ مقدار نامعتبر نادیده گرفته می‌شود). متن کامل با زمان‌بندی بخش‌ها در خود ماژول دیده می‌شود، هم در حالت embed و هم standalone.
+- نتیجه دو متن دارد: `rawText` دقیقاً همان خروجی موتور و `cleanText` نسخه پاک‌سازی‌شده محلی؛ `text` همیشه برابر `cleanText` است تا والد قدیمی نشکند. ویرایش کاربر و تغییر نمای تمیز/خام با `jibi-voice:result-update` و همان payload به والد می‌رسد.
 - اگر کاری قبل از دانلود مدل برسد، رد نمی‌شود: نگه داشته می‌شود (`stage:'waiting-model'`) تا کاربر داخل iframe دانلود را تأیید کند، بعد ادامه پیدا می‌کند.
 - کارها یکی‌یکی و به ترتیب اجرا می‌شوند. ارتفاع iframe را والد تعیین می‌کند؛ صفحه در عرض ۳۲۰ تا ۴۳۰ بدون اسکرول افقی جا می‌شود.
+
+## پاک‌سازی متن (متن تمیز / متن خام)
+
+پاک‌سازی کامل روی گوشی و با قواعد محافظه‌کارانه در `public/clean.js` انجام می‌شود؛ هیچ کلمه‌ای حدس زده یا حذف نمی‌شود (تکرار و مکث‌های گفتاری می‌مانند) و متن خام همیشه کنار متن تمیز هست و با یک لمس برمی‌گردد. کپی داخل ماژول پیش‌فرض متن تمیز است و دکمه کپی خام هم کنارش هست. در نمای متن تمیز هر سگمنت زیرنویس قبل از خروجی قابل ویرایش است؛ ویرایش کاربر عیناً روی متن تمیز همان سگمنت می‌نشیند (دوباره پاک‌سازی نمی‌شود تا کاربر بتواند نرمال‌سازی را هم برگرداند) و متن خام سگمنت دست‌نخورده می‌ماند.
+
+قواعد، فقط جایی که قطعی است:
+
+- فاصله و نشانه‌گذاری: فاصله قبل از ، ؛ . ؟ ! برداشته و بعدشان یک فاصله می‌آید؛ `,` و `;` و `?` در بافت فارسی به ، ؛ ؟ تبدیل می‌شوند؛ `...` می‌شود `…` و نشانه تکراری یکی می‌شود. نقطه پایانی فقط روی جمله کامل و روشن می‌آید (سؤال بدون ؟، تکه‌جمله و متن یک‌کلمه‌ای نقطه نمی‌گیرند) و روی هر سگمنت به‌تنهایی هرگز نقطه اختراع نمی‌شود.
+- نیم‌فاصله: «می روم» ← «می‌روم»، «نمی دانم» ← «نمی‌دانم»، «کتاب ها/های» ← «کتاب‌ها/های»، «بزرگ ترین» ← «بزرگ‌ترین»، «خانه ی من» ← «خانه‌ی من». «تر» مقایسه‌ای دست نمی‌خورد چون خودش هم کلمه است («لباس تر است»). ي/ك عربی به ی/ک تبدیل می‌شود.
+- پاراگراف: خط خالی متن خام حفظ می‌شود و مکث بلند بین سگمنت‌ها (۲٫۵ ثانیه، یا ۱٫۲ ثانیه بعد از پایان جمله) پاراگراف تازه می‌سازد؛ شکست دیگری اختراع نمی‌شود.
+- عدد و مبلغ: رقم‌ها فارسی می‌شوند و جداکننده هزارگان ٬ فقط برای مبلغ و عددهای پنج‌رقمی به بالا می‌آید (سال جداکننده نمی‌گیرد، شماره تلفن و شناسه دست نمی‌خورد). مبلغ کلمه‌ای فقط در شکل ساده و قطعی عددی می‌شود: «پنج میلیون تومان» ← «۵ میلیون تومان»؛ مبلغ مرکب («بیست و پنج میلیون تومان») و غیرمبلغ («پنج میلیون نفر») کلمه‌ای می‌ماند.
+- ساعت و تاریخ: «ساعت 9 و 30 دقیقه» ← «ساعت ۹:۳۰» و «1403/5/12» ← «۱۴۰۳/۰۵/۱۲»؛ اما ساعت کلمه‌ای («فردا ساعت نه و نیم یادم بنداز») و تاریخ مبهم («12/5») و ساعت/تاریخ نامعتبر دقیقاً همان‌طور که شناخته شده‌اند می‌مانند. ترتیب روز/ماه در تاریخ سال‌آخر حدس زده نمی‌شود.
 
 ## دارایی‌های پین‌شده
 
@@ -82,11 +99,13 @@ public/embed.html   همان صفحه با حالت embed
 public/app.js       منطق صفحه و پروتکل postMessage
 public/engine.js    چسب موتور TinyASR: دانلود پین‌شده، کش IndexedDB، ورکر
 public/protocol.js  پروتکل خالص و قابل تست (ولیدیشن پیام، ساخت نتیجه)
+public/clean.js     پاک‌سازی محافظه‌کارانه متن و حالت خام/تمیز (خالص و قابل تست)
 public/style.css    رابط فارسی RTL مینیمال
 src/worker.js       ورکر کلادفلر (سرو استاتیک + هدرها)
 scripts/build.mjs   بیلد dist/worker.js تک‌فایلی
 scripts/deploy.py   دیپلوی ورکر jibi-voice-engine
-test/run.test.mjs        تست‌های Node
+test/run.test.mjs        تست‌های Node (پروتکل، ورکر، بیلد)
+test/clean.test.mjs      تست‌های پاک‌سازی متن و قرارداد payload
 ```
 
 ## انتساب
@@ -122,7 +141,11 @@ First download: **39,353,354 bytes** (~37.5 MiB), once.
 
 ## Embed protocol
 
-The parent (only `https://app9237494860.tgcloud.ai`) opens `/embed` in an iframe. The module accepts messages only from that origin and only from `window.parent`, and replies only to that origin. Message shapes are listed in the Persian section above; in short: `jibi-voice:init` → `jibi-voice:ready`, then `jibi-voice:transcribe-bytes` (transferred `ArrayBuffer`) → `jibi-voice:progress` / `jibi-voice:result` / `jibi-voice:error`, all carrying the parent's `nonce` and the job's `jobId`. File picks inside the module report back with a `file-` prefixed `jobId` and leave a short summary in the iframe; standalone mode shows the full timed transcript on the page. A job that arrives before the model is downloaded is held (`stage:'waiting-model'`) until the user consents to the download inside the iframe, then it continues. Jobs run one at a time, in order. The parent sets the iframe height; the page fits 320–430 px widths with no horizontal scroll.
+The parent (only `https://app9237494860.tgcloud.ai`) opens `/embed` in an iframe. The module accepts messages only from that origin and only from `window.parent`, and replies only to that origin. Message shapes are listed in the Persian section above; in short: `jibi-voice:init` → `jibi-voice:ready`, then `jibi-voice:transcribe-bytes` (transferred `ArrayBuffer`, optional `source:'file'|'voice'`) → `jibi-voice:progress` / `jibi-voice:result` / `jibi-voice:error`, all carrying the parent's `nonce` and the job's `jobId`. The result payload is `{ jobId, title, source?, rawText, cleanText, text: cleanText, segments:[{start,end,text:raw,cleanText:editedClean}] }` (`source` only when known); every segment edit or clean/raw view change inside the module re-sends it as `jibi-voice:result-update` with the same payload and nonce. File picks inside the module report back with a `file-` prefixed `jobId` and `source:'file'`; the full timed transcript is shown inside the module in both embed and standalone mode. A job that arrives before the model is downloaded is held (`stage:'waiting-model'`) until the user consents to the download inside the iframe, then it continues. Jobs run one at a time, in order. The parent sets the iframe height; the page fits 320–430 px widths with no horizontal scroll.
+
+## Transcript cleanup (clean / raw)
+
+Cleanup is fully local and conservative (`public/clean.js`): no word is guessed or deleted, and the raw transcript always stays one tap away. Copy inside the module defaults to the clean text, with a raw-copy button beside it. In the clean view each subtitle segment is editable before export; the user's edit is stored verbatim on that segment's clean text (never re-cleaned, so a normalization can be undone by hand) while its raw text is untouched. Rules apply only where certain: punctuation spacing and Persian marks, ZWNJ for می/نمی, ها/های, ترین and ezafe ی after ه (comparative تر is left alone), paragraph breaks from raw blank lines or long pauses, Persian digits with ٬ separators only for money and 5+-digit numbers, word amounts digitized only in the simple «<number> <scale> تومان/ریال» shape («پنج میلیون تومان» → «۵ میلیون تومان»), numeric time/date normalization («ساعت 9 و 30 دقیقه» → «ساعت ۹:۳۰», `1403/5/12` → «۱۴۰۳/۰۵/۱۲») — while word-times («فردا ساعت نه و نیم یادم بنداز»), ambiguous dates (`12/5`) and invalid times/dates are left exactly as recognized.
 
 ## Pinned assets
 

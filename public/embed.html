@@ -45,13 +45,19 @@
   </section>
 
   <section id="result-card" class="card" aria-labelledby="result-title" hidden>
-    <div class="row">
-      <h2 id="result-title">متن</h2>
-      <button id="copy-btn" type="button" class="ghost">کپی متن</button>
-    </div>
+    <h2 id="result-title">متن</h2>
     <p id="result-summary" class="note"></p>
+    <div id="view-toggle" class="view-toggle" role="group" aria-label="نمای متن">
+      <button id="view-clean-btn" type="button" aria-pressed="true">متن تمیز</button>
+      <button id="view-raw-btn" type="button" aria-pressed="false">متن خام</button>
+    </div>
+    <p id="result-hint" class="note">هر بخش را می‌توانید ویرایش کنید؛ متن خام دست‌نخورده می‌ماند.</p>
     <div id="result-segments" class="segments"></div>
     <p id="result-text" class="result-text"></p>
+    <div class="actions">
+      <button id="copy-clean-btn" type="button" class="primary">کپی متن تمیز</button>
+      <button id="copy-raw-btn" type="button" class="ghost">کپی متن خام</button>
+    </div>
   </section>
 
   <footer class="foot">
@@ -59,6 +65,7 @@
   </footer>
 </main>
 <script src="protocol.js?v=__ASSET_VERSION__"></script>
+<script src="clean.js?v=__ASSET_VERSION__"></script>
 <script src="engine.js?v=__ASSET_VERSION__"></script>
 <script src="app.js?v=__ASSET_VERSION__"></script>
 </body>

@@ -4,7 +4,7 @@
  *
  * The module runs in an iframe on its own origin. The parent (Jibi)
  * sends init + audio bytes with postMessage; the module answers with
- * ready / progress / result / error. No initData and no token ever
+ * ready / progress / result / result-update / error. No initData and no token ever
  * reach this module, and nothing here talks to a server.
  */
 (function (root, factory) {
@@ -89,9 +89,11 @@
   }
 
   // expectedNonce: nonce from a validated init, or null before init.
-  // Returns { ok:true, jobId, title, bytes, maxDurationSec, maxBytes }
-  // or { ok:false, code, jobId? } — jobId is echoed only when it is
-  // itself well-formed, so the parent can match the error to a job.
+  // Returns { ok:true, jobId, title, source?, bytes, maxDurationSec,
+  // maxBytes } or { ok:false, code, jobId? } — jobId is echoed only
+  // when it is itself well-formed, so the parent can match the error
+  // to a job. Optional source ('file' | 'voice') is kept only when it
+  // is exactly one of those; anything else is ignored, never fatal.
   function validateTranscribe(data, origin, expectedNonce, caps) {
     var safeCaps = sanitizeCaps(caps);
     function fail(code, jobId) {
@@ -115,7 +117,7 @@
     var maxDurationSec = jobDur === null
       ? safeCaps.fileMaxDurationSec
       : Math.min(Math.floor(jobDur), safeCaps.fileMaxDurationSec);
-    return {
+    var out = {
       ok: true,
       jobId: data.jobId,
       title: cleanTitle(data.title),
@@ -123,6 +125,10 @@
       maxDurationSec: maxDurationSec,
       maxBytes: safeCaps.fileMaxBytes
     };
+    if (data.source === 'file' || data.source === 'voice') {
+      out.source = data.source;
+    }
+    return out;
   }
 
   function clampRatio(ratio) {
@@ -139,22 +145,56 @@
       ratio: clampRatio(ratio), stage: String(stage || '')
     };
   }
-  function makeResult(nonce, jobId, title, result) {
-    var segments = (result && Array.isArray(result.segments) ? result.segments : [])
-      .filter(function (s) { return s && typeof s.text === 'string' && s.text.trim(); })
+  // Result payload (shared by result and result-update):
+  //   { jobId, title, source?, rawText, cleanText, text: cleanText,
+  //     segments: [{ start, end, text: raw, cleanText: editedClean }] }
+  // `source` ('file' | 'voice') is present only when known. `text`
+  // mirrors `cleanText` so older parents keep working. A payload
+  // without raw/clean fields (plain { segments, text }) is treated
+  // as raw = clean = text.
+  function resultPayload(jobId, title, result) {
+    var r = isPlainObject(result) ? result : {};
+    var rawText = typeof r.rawText === 'string' ? r.rawText
+      : (typeof r.text === 'string' ? r.text : '');
+    var cleanText = typeof r.cleanText === 'string' ? r.cleanText : rawText;
+    var segments = (Array.isArray(r.segments) ? r.segments : [])
+      .filter(function (s) {
+        return s && ((typeof s.text === 'string' && s.text.trim()) ||
+                     (typeof s.cleanText === 'string' && s.cleanText.trim()));
+      })
       .map(function (s) {
+        var raw = typeof s.text === 'string' ? s.text : '';
         return {
           start: typeof s.start === 'number' && isFinite(s.start) ? s.start : 0,
           end: typeof s.end === 'number' && isFinite(s.end) ? s.end : 0,
-          text: s.text
+          text: raw,
+          cleanText: typeof s.cleanText === 'string' ? s.cleanText : raw
         };
       });
-    return {
-      type: 'jibi-voice:result', nonce: nonce, jobId: jobId,
+    var payload = {
+      jobId: jobId,
       title: cleanTitle(title),
-      segments: segments,
-      text: result && typeof result.text === 'string' ? result.text : ''
+      rawText: rawText,
+      cleanText: cleanText,
+      text: cleanText,
+      segments: segments
     };
+    if (r.source === 'file' || r.source === 'voice') {
+      payload.source = r.source;
+    }
+    return payload;
+  }
+  function makeResult(nonce, jobId, title, result) {
+    return Object.assign(
+      { type: 'jibi-voice:result', nonce: nonce },
+      resultPayload(jobId, title, result));
+  }
+  // Sent after every segment edit or clean/raw view change inside
+  // the module, with exactly the result payload above.
+  function makeResultUpdate(nonce, jobId, title, result) {
+    return Object.assign(
+      { type: 'jibi-voice:result-update', nonce: nonce },
+      resultPayload(jobId, title, result));
   }
   function makeError(nonce, jobId, code) {
     return {
@@ -217,6 +257,7 @@
     makeReady: makeReady,
     makeProgress: makeProgress,
     makeResult: makeResult,
+    makeResultUpdate: makeResultUpdate,
     makeError: makeError,
     makeFileJobId: makeFileJobId,
     wordsToResult: wordsToResult

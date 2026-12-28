@@ -93,14 +93,56 @@ test('message makers: exact contract shapes', () => {
     { type: 'jibi-voice:error', nonce: 'n', jobId: 'j', code: 'too_long' });
   assert.equal(P.makeError('n', 'j', 'nonsense').code, 'transcribe_failed');
   const res = P.makeResult('n', 'j', 'عنوان', {
-    segments: [{ start: 0, end: 2, text: 'سلام' }, { start: 'x', end: null, text: 'دنیا' }, { text: '  ' }],
-    text: 'سلام دنیا'
+    source: 'voice',
+    rawText: 'سلام , دنیا',
+    cleanText: 'سلام، دنیا',
+    text: 'ignored: text mirrors cleanText',
+    segments: [
+      { start: 0, end: 2, text: 'سلام ,', cleanText: 'سلام،' },
+      { start: 'x', end: null, text: 'دنیا', cleanText: 'دنیا' },
+      { text: '  ', cleanText: '' }
+    ]
   });
   assert.deepEqual(res, {
     type: 'jibi-voice:result', nonce: 'n', jobId: 'j', title: 'عنوان',
-    segments: [{ start: 0, end: 2, text: 'سلام' }, { start: 0, end: 0, text: 'دنیا' }],
-    text: 'سلام دنیا'
+    source: 'voice',
+    rawText: 'سلام , دنیا', cleanText: 'سلام، دنیا', text: 'سلام، دنیا',
+    segments: [
+      { start: 0, end: 2, text: 'سلام ,', cleanText: 'سلام،' },
+      { start: 0, end: 0, text: 'دنیا', cleanText: 'دنیا' }
+    ]
   });
+  // result-update: same payload, its own type, nonce carried.
+  const upd = P.makeResultUpdate('n', 'j', 'عنوان', {
+    rawText: 'سلام , دنیا', cleanText: 'سلام دنیا', segments: []
+  });
+  assert.deepEqual(upd, {
+    type: 'jibi-voice:result-update', nonce: 'n', jobId: 'j',
+    title: 'عنوان', rawText: 'سلام , دنیا',
+    cleanText: 'سلام دنیا', text: 'سلام دنیا', segments: []
+  });
+  // Plain { segments, text } payload: raw = clean = text, no source.
+  const plain = P.makeResult('n', 'j', '', {
+    segments: [{ start: 0, end: 1, text: 'سلام' }], text: 'سلام'
+  });
+  assert.deepEqual(plain, {
+    type: 'jibi-voice:result', nonce: 'n', jobId: 'j', title: '',
+    rawText: 'سلام', cleanText: 'سلام', text: 'سلام',
+    segments: [{ start: 0, end: 1, text: 'سلام', cleanText: 'سلام' }]
+  });
+  // Unknown source is dropped, never echoed.
+  assert.equal('source' in P.makeResult('n', 'j', '', {
+    source: 'mic', rawText: '', cleanText: '', segments: []
+  }), false);
+});
+
+test('transcribe: optional source kept only when file|voice', () => {
+  assert.equal(P.validateTranscribe(job({ source: 'voice' }), PARENT, 'n-1', caps).source, 'voice');
+  assert.equal(P.validateTranscribe(job({ source: 'file' }), PARENT, 'n-1', caps).source, 'file');
+  const bad = P.validateTranscribe(job({ source: 'mic' }), PARENT, 'n-1', caps);
+  assert.equal(bad.ok, true); // ignored, not fatal
+  assert.equal('source' in bad, false);
+  assert.equal('source' in P.validateTranscribe(job(), PARENT, 'n-1', caps), false);
 });
 
 test('file job ids carry the file- prefix', () => {
@@ -203,7 +245,7 @@ test('build: single-file dist worker serves every public file', async () => {
   copyFileSync(out, mjs);
   const mod = await import(pathToFileURL(mjs).href);
   const base = 'https://jibi-voice-engine.mahdiasadyan.workers.dev';
-  for (const path of ['/', '/embed', '/app.js', '/engine.js', '/protocol.js', '/style.css']) {
+  for (const path of ['/', '/embed', '/app.js', '/engine.js', '/protocol.js', '/clean.js', '/style.css']) {
     const res = await mod.default.fetch(new Request(base + path));
     assert.equal(res.status, 200, path);
     assert.ok((await res.text()).length > 100, path);
@@ -234,6 +276,27 @@ test('app: parent-origin checks, no innerHTML, no token handling', () => {
   assert.match(src, /event\.source !== window\.parent/);
   assert.match(src, /postMessage\(message, P\.PARENT_ORIGIN\)/);
   assert.doesNotMatch(src, /\.innerHTML\s*=|localStorage\.|Telegram\.WebApp/);
+  // Clean/raw view, segment edit and result-update wiring.
+  assert.match(src, /makeResultUpdate/);
+  assert.match(src, /applySegmentEdit/);
+  assert.match(src, /copyTextFor\(resultState, kind\)/);
+});
+
+test('pages: clean/raw toggle, copy buttons, clean.js loaded before app', () => {
+  for (const page of ['index.html', 'embed.html']) {
+    const html = readFileSync(join(root, 'public', page), 'utf8');
+    for (const id of ['view-clean-btn', 'view-raw-btn',
+      'copy-clean-btn', 'copy-raw-btn', 'result-segments']) {
+      assert.match(html, new RegExp('id="' + id + '"'), page + ' ' + id);
+    }
+    assert.match(html, /متن تمیز/);
+    assert.match(html, /متن خام/);
+    assert.ok(html.indexOf('clean.js') < html.indexOf('app.js'), page);
+    assert.doesNotMatch(html, /initData/);
+  }
+  const css = readFileSync(join(root, 'public', 'style.css'), 'utf8');
+  assert.match(css, /\.view-toggle button \{[^}]*min-height: 44px/);
+  assert.match(css, /\.segment textarea \{[^}]*min-height: 44px/);
 });
 
 test('engine: stage diagnostics and best-effort IndexedDB cache', () => {

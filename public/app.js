@@ -6,11 +6,18 @@
  *   parent -> { type:'jibi-voice:init', nonce, caps:{fileMaxDurationSec,fileMaxBytes} }
  *   module -> { type:'jibi-voice:ready', nonce, modelState }
  *   parent -> { type:'jibi-voice:transcribe-bytes', nonce, jobId, title,
- *               bytes:ArrayBuffer (transferred), maxDurationSec }
+ *               source? ('file'|'voice'), bytes:ArrayBuffer (transferred),
+ *               maxDurationSec }
  *   module -> { type:'jibi-voice:progress', nonce, jobId, ratio, stage }
- *   module -> { type:'jibi-voice:result', nonce, jobId, title, segments, text }
+ *   module -> { type:'jibi-voice:result', nonce, jobId, title, source?,
+ *               rawText, cleanText, text: cleanText,
+ *               segments:[{start,end,text:raw,cleanText:editedClean}] }
+ *   module -> { type:'jibi-voice:result-update', nonce, ...same payload }
+ *               after every segment edit / clean-raw view change
  *   module -> { type:'jibi-voice:error', nonce, jobId, code }
- * File picks inside the module report back with a file- prefixed jobId.
+ * Cleanup is local and conservative (clean.js); the raw transcript
+ * stays untouched next to the clean one. File picks inside the
+ * module report back with a file- prefixed jobId and source 'file'.
  * Messages are accepted only from the parent origin and window.parent,
  * and replies go only to that origin. No initData or token is received
  * and no audio or text is sent to any server.
@@ -18,6 +25,7 @@
 (function () {
   'use strict';
   var P = window.JibiVoiceProtocol;
+  var C = window.JibiVoiceClean;
   var engine = window.JibiVoiceEngine;
   var mode = document.body.getAttribute('data-mode') === 'embed' ? 'embed' : 'standalone';
 
@@ -25,7 +33,9 @@
   ['model-state', 'model-note', 'download-progress', 'download-bar',
    'download-btn', 'delete-btn', 'caps-note', 'file-label', 'file-input',
    'job-progress', 'job-bar', 'status', 'error', 'result-card',
-   'result-summary', 'result-segments', 'result-text', 'copy-btn'
+   'result-summary', 'view-toggle', 'view-clean-btn', 'view-raw-btn',
+   'result-hint', 'result-segments', 'result-text',
+   'copy-clean-btn', 'copy-raw-btn'
   ].forEach(function (id) { els[id] = document.getElementById(id); });
 
   var caps = P.sanitizeCaps(null);
@@ -34,7 +44,8 @@
   var downloading = false;
   var activeJobs = 0;
   var fileCounter = 0;
-  var lastResultText = '';
+  var resultState = null; // clean.js state of the latest result
+  var updateTimer = null; // debounced result-update after typing
   var queue = Promise.resolve();
   var modelWaiters = []; // { resolve, reject } jobs held for consent
 
@@ -136,38 +147,89 @@
       return state;
     });
   }
-  function renderResult(job, result) {
-    els['result-card'].hidden = false;
-    lastResultText = result.text || '';
-    var title = job.title ? '«' + job.title + '» ' : '';
-    if (mode === 'embed') {
-      var preview = lastResultText.slice(0, 120);
-      els['result-summary'].textContent = title + 'متن آماده شد' +
-        (preview ? ': ' + preview + (lastResultText.length > 120 ? '…' : '') : '.');
-      els['result-segments'].textContent = '';
-      els['result-text'].textContent = '';
-      els['copy-btn'].hidden = true;
+  // The result card shows one view at a time (clean or raw), never
+  // both, and segments instead of a duplicate full text when timed
+  // segments exist. Clean segments are editable textareas; raw
+  // segments are read-only. All user text goes through textContent
+  // or textarea value, never innerHTML.
+  function renderResultCard() {
+    var state = resultState;
+    els['result-card'].hidden = !state;
+    if (!state) return;
+    var hasText = !!(state.rawText.trim() || C.getCleanText(state).trim());
+    var title = state.title ? '«' + state.title + '» ' : '';
+    els['result-summary'].textContent = hasText
+      ? title + (state.rawSegments.length
+          ? faNum.format(state.rawSegments.length) + ' بخش'
+          : 'متن آماده شد.')
+      : title;
+    els['view-toggle'].hidden = !hasText;
+    els['view-clean-btn'].setAttribute('aria-pressed',
+      state.view === 'clean' ? 'true' : 'false');
+    els['view-raw-btn'].setAttribute('aria-pressed',
+      state.view === 'raw' ? 'true' : 'false');
+    els['result-hint'].hidden =
+      !(hasText && state.view === 'clean' && state.rawSegments.length);
+    els['copy-clean-btn'].hidden = !C.copyTextFor(state, 'clean').trim();
+    els['copy-raw-btn'].hidden = !C.copyTextFor(state, 'raw').trim();
+
+    els['result-segments'].textContent = '';
+    els['result-text'].textContent = '';
+    if (!hasText) {
+      els['result-text'].textContent = 'صدایی برای تبدیل پیدا نشد.';
       return;
     }
-    els['result-summary'].textContent = title +
-      (result.segments.length ? faNum.format(result.segments.length) + ' بخش' : '');
-    els['copy-btn'].hidden = !lastResultText;
-    els['result-segments'].textContent = '';
-    result.segments.forEach(function (seg) {
+    if (!state.rawSegments.length) {
+      els['result-text'].textContent = state.view === 'raw'
+        ? state.rawText
+        : C.getCleanText(state);
+      return;
+    }
+    state.rawSegments.forEach(function (seg, i) {
       var row = document.createElement('div');
       row.className = 'segment';
       var time = document.createElement('time');
       time.textContent = faClock(seg.start);
-      var p = document.createElement('p');
-      p.textContent = seg.text;
       row.appendChild(time);
-      row.appendChild(p);
+      if (state.view === 'raw') {
+        var p = document.createElement('p');
+        p.textContent = seg.text;
+        row.appendChild(p);
+      } else {
+        var area = document.createElement('textarea');
+        area.value = state.cleanSegments[i] || '';
+        area.rows = Math.max(1, Math.min(4,
+          Math.ceil((state.cleanSegments[i] || '').length / 30)));
+        area.setAttribute('aria-label',
+          'ویرایش بخش ' + faNum.format(i + 1));
+        area.setAttribute('data-segment-index', String(i));
+        row.appendChild(area);
+      }
       els['result-segments'].appendChild(row);
     });
-    els['result-text'].textContent = result.segments.length ? '' : lastResultText;
-    if (!lastResultText) {
-      els['result-text'].textContent = 'صدایی برای تبدیل پیدا نشد.';
-    }
+  }
+  function renderResult(job, result) {
+    if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
+    resultState = C.createResultState({
+      jobId: job.jobId,
+      title: job.title,
+      source: job.source || null,
+      rawText: result.text || '',
+      segments: result.segments || []
+    });
+    renderResultCard();
+    return C.buildPayload(resultState);
+  }
+  function sendResultUpdate() {
+    if (updateTimer) { clearTimeout(updateTimer); updateTimer = null; }
+    if (!resultState) return;
+    postToParent(P.makeResultUpdate(
+      parentNonce, resultState.jobId, resultState.title,
+      C.buildPayload(resultState)));
+  }
+  function scheduleResultUpdate() {
+    if (updateTimer) clearTimeout(updateTimer);
+    updateTimer = setTimeout(sendResultUpdate, 700);
   }
 
   /* ---------------- parent messaging ---------------- */
@@ -210,6 +272,7 @@
       enqueue({
         jobId: v.jobId,
         title: v.title,
+        source: v.source || null,
         bytes: v.bytes,
         maxDurationSec: v.maxDurationSec,
         fromParent: true
@@ -298,16 +361,69 @@
       setError('حذف مدل انجام نشد.');
     });
   });
-  els['copy-btn'].addEventListener('click', function () {
-    if (!lastResultText) return;
-    var done = function () { setStatus('متن کپی شد.'); };
+  // Copy defaults to the clean text; the raw text is one tap away
+  // (its own button, and the raw view above).
+  function copyResult(kind) {
+    var text = C.copyTextFor(resultState, kind);
+    if (!text) return;
+    var done = function () {
+      setStatus(kind === 'raw' ? 'متن خام کپی شد.' : 'متن تمیز کپی شد.');
+    };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(lastResultText).then(done, function () {
+      navigator.clipboard.writeText(text).then(done, function () {
         setError('کپی انجام نشد.');
       });
     } else {
       setError('کپی در این مرورگر پشتیبانی نمی‌شود.');
     }
+  }
+  els['copy-clean-btn'].addEventListener('click', function () {
+    copyResult('clean');
+  });
+  els['copy-raw-btn'].addEventListener('click', function () {
+    copyResult('raw');
+  });
+
+  function switchView(view) {
+    if (!resultState || resultState.view === view) return;
+    resultState = C.setView(resultState, view);
+    renderResultCard();
+    sendResultUpdate();
+  }
+  els['view-clean-btn'].addEventListener('click', function () {
+    switchView('clean');
+  });
+  els['view-raw-btn'].addEventListener('click', function () {
+    switchView('raw');
+  });
+
+  // Segment edits land on the clean text only; raw stays untouched.
+  // Typing updates state at once (copy sees it) and notifies the
+  // parent debounced; leaving the field notifies immediately. The
+  // list is not re-rendered while typing, so the cursor stays put.
+  function onSegmentEdit(event, immediate) {
+    var area = event.target;
+    if (!resultState || !area || area.tagName !== 'TEXTAREA') return;
+    var index = Number(area.getAttribute('data-segment-index'));
+    var next = C.applySegmentEdit(resultState, index, area.value);
+    if (next === resultState) {
+      if (immediate) sendResultUpdate();
+      return;
+    }
+    resultState = next;
+    els['copy-clean-btn'].hidden = !C.copyTextFor(resultState, 'clean').trim();
+    if (immediate) {
+      sendResultUpdate();
+      setStatus('ویرایش در متن تمیز ذخیره شد.');
+    } else {
+      scheduleResultUpdate();
+    }
+  }
+  els['result-segments'].addEventListener('input', function (event) {
+    onSegmentEdit(event, false);
+  });
+  els['result-segments'].addEventListener('change', function (event) {
+    onSegmentEdit(event, true);
   });
 
   /* ---------------- audio decode ---------------- */
@@ -367,9 +483,9 @@
     }).then(function (result) {
       setBar(els['job-progress'], els['job-bar'], null);
       setStatus('متن ' + label + ' آماده شد.');
-      renderResult(job, result);
+      var payload = renderResult(job, result);
       sendProgress(job, 1, 'done');
-      postToParent(P.makeResult(parentNonce, job.jobId, job.title, result));
+      postToParent(P.makeResult(parentNonce, job.jobId, job.title, payload));
     }, function (err) {
       var raw = err && err.message ? String(err.message) : '';
       var isModel = /^model_[a-z0-9_]+$/.test(raw);
@@ -404,6 +520,7 @@
       enqueue({
         jobId: jobId,
         title: file.name,
+        source: 'file',
         bytes: bytes,
         maxDurationSec: caps.fileMaxDurationSec,
         fromParent: false
