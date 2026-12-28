@@ -1,0 +1,1 @@
+{"description":"On-device Persian voice-to-text module (TinyASR WASM), embeddable in Jibi. GPL-3.0-or-later.","engines":{"node":">=18"},"license":"GPL-3.0-or-later","name":"jibi-voice-engine","private":true,"scripts":{"build":"node scripts/build.mjs","deploy":"python3 scripts/deploy.py","test":"node --test"},"version":"1.0.0"}
