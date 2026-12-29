@@ -48,6 +48,8 @@ body {
 .sub { margin: 0; color: var(--muted); font-size: 14px; }
 body[data-mode="embed"] .head { display: none; }
 body[data-mode="embed"] .foot { display: none; }
+/* The embedding page owns the single caps line; standalone keeps its own. */
+body[data-mode="embed"] #caps-note { display: none; }
 body[data-mode="embed"] .page { padding-top: 10px; }
 .card {
   background: var(--card);

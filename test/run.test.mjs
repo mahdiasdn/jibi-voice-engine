@@ -297,6 +297,9 @@ test('pages: clean/raw toggle, copy buttons, clean.js loaded before app', () => 
   const css = readFileSync(join(root, 'public', 'style.css'), 'utf8');
   assert.match(css, /\.view-toggle button \{[^}]*min-height: 44px/);
   assert.match(css, /\.segment textarea \{[^}]*min-height: 44px/);
+  // Embed: the parent page states caps once, so the module hides its
+  // own caps note; standalone keeps it.
+  assert.match(css, /body\[data-mode="embed"\] #caps-note \{ display: none; \}/);
 });
 
 test('engine: stage diagnostics and best-effort IndexedDB cache', () => {
